@@ -15,3 +15,6 @@ downloads/
 *.m4a
 *.webm
 *.part
+
+# Bot ma'lumotlari
+data/

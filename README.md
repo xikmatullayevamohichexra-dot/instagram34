@@ -31,7 +31,7 @@ Ushbu bot 3 ta asosiy kuchli funksiyani birlashtirgan ko'p funksiyali yordamchid
 ### 1-qadam: Tokenni sozlash
 [`.env`](file:///.env) faylida bot tokeningiz ko'rsatilgan:
 ```env
-BOT_TOKEN=8674266370:AAGuZwMZPjFmt5b_YJRGYrSFzAQ9UTKsvEs
+BOT_TOKEN=BotFather_bergan_token
 # (Ixtiyoriy) Google Gemini kaliti:
 GEMINI_API_KEY=
 ```
@@ -52,6 +52,7 @@ bot papka/
 ├── .env                # Bot tokeni
 ├── config.py           # Sozlamalar
 ├── ai_service.py       # AI chat xizmati va kontekst boshqaruvi
+├── article_service.py  # Ilmiy maqolalar (OpenAlex) va mavzu obunalari
 ├── book_service.py     # Kitob qidirish va yuklash moduli (Archive.org, OpenLibrary)
 ├── keyboards.py        # Menyular va inline tugmalar
 ├── states.py           # FSM holatlari (AI va Kitob qidirish)
@@ -63,3 +64,23 @@ bot papka/
 ├── run.bat             # 1 marta bosish bilan ishga tushirish
 └── README.md           # Qo'llanma
 ```
+
+---
+
+## 🎓 Ilmiy maqolalar (dissertatsiya uchun)
+- `🎓 Ilmiy maqolalar` → kalit so'z yozing: maqolalar, annotatsiya, jurnal, iqtibos soni chiqadi; ochiq PDF bo'lsa **📥 PDF yuklash**.
+- `🎯 Mavzu qo'shish` yoki `/mavzu <matn>` — dissertatsiya mavzungizni saqlaydi (10 tagacha).
+- Bot har `CHECK_INTERVAL_HOURS` (standart 12) soatda yangi chiqqan maqolalarni tekshirib, **o'zi yuboradi**.
+- `/yangi` — hozir tekshirish, `/mavzular` — mavzular ro'yxati va o'chirish.
+- Manba: [OpenAlex](https://openalex.org) (250 mln+ ilmiy ish). Ixtiyoriy bepul kalit: `OPENALEX_API_KEY`.
+
+## ☁️ 24/7 ishlatish (Render.com, bepul)
+1. Render → **New → Blueprint** → shu GitHub repo (`render.yaml` avtomatik o'qiladi).
+2. Environment bo'limida to'ldiring:
+   - `BOT_TOKEN` — bot tokeni
+   - `OWNER_ID` — sizning Telegram ID raqamingiz (@userinfobot dan oling)
+   - `DISSERTATION_TOPICS` — mavzular, `;` bilan ajrating. Masalan: `Uzbek phraseology;cognitive linguistics metaphor`
+3. Bot o'zini har 10 daqiqada "ping" qiladi (`RENDER_EXTERNAL_URL`), shuning uchun uxlab qolmaydi.
+   Qo'shimcha kafolat uchun [UptimeRobot](https://uptimerobot.com) da `https://<servis>.onrender.com/health` ni 5 daqiqalik monitor qilib qo'ying.
+
+> ⚠️ Bepul Render diskida fayllar qayta ishga tushganda o'chadi. Shuning uchun asosiy mavzularingizni `DISSERTATION_TOPICS` ga yozing — ular har safar tiklanadi.

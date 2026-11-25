@@ -1,10 +1,13 @@
 import os
 import re
+import html
 import uuid
+import asyncio
 import logging
+from typing import Optional
 from aiogram import Router, F
 from aiogram.types import Message, FSInputFile, CallbackQuery
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.enums import ChatAction
 from aiogram.fsm.context import FSMContext
 
@@ -17,7 +20,21 @@ from book_service import (
     get_cached_book,
     DOWNLOAD_DIR
 )
+from article_service import (
+    search_articles,
+    download_pdf,
+    cache_article,
+    get_cached_article,
+    add_topic,
+    remove_topic,
+    get_topics,
+    find_new_for_user,
+    all_subscribed_users,
+)
 from keyboards import (
+    get_article_keyboard,
+    get_article_actions_keyboard,
+    get_topics_keyboard,
     get_main_keyboard,
     get_ai_keyboard,
     get_book_keyboard,
@@ -61,6 +78,7 @@ async def cmd_start(message: Message, state: FSMContext):
         "Men sizning ko'p funksiyali yordamchingizman:\n"
         "🎬 <b>Instagram Video Yuklash:</b> Reels yoki Post havolasini yuboring.\n"
         "📚 <b>Kitob Yuklash:</b> Sevimli kitobingiz nomi yoki muallifini qidiring va yuklab oling (PDF, EPUB).\n"
+        "🎓 <b>Ilmiy maqolalar:</b> Dissertatsiya mavzungizga oid maqolalarni qidiring, PDF yuklang va yangi chiqqanlarini avtomatik oling.\n"
         "🤖 <b>AI Suhbat:</b> Istalgan savolingizni bering, sun'iy intellekt javob beradi.\n\n"
         "<i>Quyidagi menyudan kerakli bo'limni tanlang:</i>"
     )
@@ -79,7 +97,11 @@ async def cmd_help(message: Message):
         "• <b>📚 Kitob Yuklash</b> tugmasini bosing.\n"
         "• Kitob nomi yoki muallifini kiriting (masalan: <i>Alisher Navoiy</i> yoki <i>Sherlock Holmes</i>).\n"
         "• Chiqqan natijalardan <b>📥 PDF</b> yoki <b>📥 EPUB</b> tugmasini bosib to'g'ridan-to'g'ri Telegram'da yuklab oling.\n\n"
-        "3️⃣ <b>AI Suhbat (Sun'iy intellekt):</b>\n"
+        "3️⃣ <b>Ilmiy maqolalar (dissertatsiya uchun):</b>\n"
+        "• <b>🎓 Ilmiy maqolalar</b> tugmasini bosing va kalit so'z yozing — maqolalar va PDF chiqadi.\n"
+        "• <b>🎯 Mavzu qo'shish</b> — dissertatsiya mavzungizni saqlang (yoki <code>/mavzu matn</code>).\n"
+        "• Bot yangi chiqqan maqolalarni muntazam tekshirib, o'zi yuboradi. <code>/yangi</code> — hozir tekshirish.\n\n"
+        "4️⃣ <b>AI Suhbat (Sun'iy intellekt):</b>\n"
         "• <b>🤖 AI Suhbat</b> tugmasini bosing yoki to'g'ridan-to'g'ri savolingizni yozing.\n"
         "• AI sizning savollaringizga (matematika, dasturlash, tarjima, maslahatlar) javob beradi.\n"
         "• Suhbatni tozalash uchun <b>🔄 Yangi suhbat</b> tugmasidan foydalaning."
@@ -290,6 +312,262 @@ async def handle_book_download(callback: CallbackQuery):
                 os.remove(temp_file_path)
             except OSError:
                 pass
+
+
+# ==================== ILMIY MAQOLALAR (DISSERTATSIYA) BO'LIMI ====================
+
+def format_article(idx: int, a: dict) -> str:
+    title = html.escape(a["title"])
+    text = f"📄 <b>{idx}. {title}</b>\n✍️ <i>{html.escape(a['authors'])}</i>\n"
+    meta = []
+    if a.get("date"):
+        meta.append(f"📅 {a['date']}")
+    if a.get("journal"):
+        meta.append(f"📰 {html.escape(a['journal'][:80])}")
+    if a.get("cited_by"):
+        meta.append(f"🔁 {a['cited_by']} iqtibos")
+    if meta:
+        text += " | ".join(meta) + "\n"
+    if a.get("topic"):
+        text += f"🎯 Mavzu: <i>{html.escape(a['topic'])}</i>\n"
+    if a.get("abstract"):
+        text += f"\n<blockquote>{html.escape(a['abstract'])}</blockquote>\n"
+    text += "\n✅ Ochiq PDF mavjud" if a.get("pdf_url") else "\n🔒 PDF yo'q — manba sahifasida ko'ring"
+    return text[:4000]
+
+
+async def send_articles(bot, chat_id: int, articles: list):
+    for idx, a in enumerate(articles, 1):
+        short_id = cache_article(a)
+        kb = get_article_actions_keyboard(short_id, bool(a.get("pdf_url")), a.get("url"))
+        try:
+            await bot.send_message(chat_id, format_article(idx, a), reply_markup=kb,
+                                   parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as e:
+            logger.warning(f"Maqolani yuborib bo'lmadi: {e}")
+
+
+@router.message(Command("maqola"))
+@router.message(F.text == "🎓 Ilmiy maqolalar")
+async def enter_article_search(message: Message, state: FSMContext):
+    await state.set_state(BotStates.article_search)
+    topics = get_topics(message.from_user.id)
+    topics_text = (
+        "\n".join(f"• {html.escape(t)}" for t in topics) if topics
+        else "<i>Hali mavzu qo'shilmagan — 🎯 Mavzu qo'shish tugmasini bosing.</i>"
+    )
+    text = (
+        "🎓 <b>Ilmiy maqolalar bo'limi</b>\n\n"
+        "🔍 Kalit so'z yoki mavzu yozing — mos maqolalarni topib, ochiq PDF bo'lsa yuklab beraman.\n"
+        "🆕 <b>Yangi maqolalar</b> — mavzularingiz bo'yicha so'nggi 2 haftada chiqqan ishlar.\n"
+        "🔔 Bot o'zi muntazam tekshiradi va yangi maqola chiqsa sizga yuboradi.\n\n"
+        f"<b>Sizning dissertatsiya mavzularingiz:</b>\n{topics_text}\n\n"
+        "💡 <i>Inglizcha kalit so'zlar ko'proq natija beradi, masalan: "
+        "<code>Uzbek phraseology</code>, <code>machine learning crop yield</code></i>"
+    )
+    await message.answer(text, reply_markup=get_article_keyboard(), parse_mode="HTML")
+
+
+@router.message(BotStates.article_search, F.text == "🔙 Bosh menyu")
+@router.message(BotStates.article_topic, F.text == "🔙 Bosh menyu")
+async def exit_article_search(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("🏠 Asosiy menyuga qaytdingiz.", reply_markup=get_main_keyboard())
+
+
+@router.message(Command("mavzu"))
+@router.message(F.text == "🎯 Mavzu qo'shish")
+async def ask_topic(message: Message, state: FSMContext, command: Optional[CommandObject] = None):
+    if command and command.args:
+        await save_topic(message, state, command.args.strip())
+        return
+    await state.set_state(BotStates.article_topic)
+    await message.answer(
+        "🎯 <b>Dissertatsiya mavzungizni yoki kalit so'zlarni yozing.</b>\n\n"
+        "Bot shu mavzuga yaqin yangi maqolalarni kuzatib boradi.\n"
+        "Bir nechta yo'nalish bo'lsa, har birini alohida qo'shing (10 tagacha).\n\n"
+        "<i>Masalan: <code>Uzbek folklore phraseological units</code></i>",
+        reply_markup=get_article_keyboard(), parse_mode="HTML"
+    )
+
+
+async def save_topic(message: Message, state: FSMContext, topic: str):
+    topic = " ".join(topic.split())[:200]
+    if len(topic) < 3:
+        await message.answer("⚠️ Mavzu juda qisqa. Qaytadan yozing.")
+        return
+    added = await add_topic(message.from_user.id, topic)
+    await state.set_state(BotStates.article_search)
+    if not added:
+        await message.answer("⚠️ Bu mavzu allaqachon bor yoki 10 ta limitga yetdingiz.",
+                             reply_markup=get_article_keyboard())
+        return
+    await message.answer(
+        f"✅ Mavzu qo'shildi: <b>{html.escape(topic)}</b>\n"
+        "🔔 Endi shu mavzuda yangi maqola chiqsa, sizga avtomatik yuboraman.\n\n"
+        "⏳ <i>So'nggi 2 haftadagi maqolalarni tekshiryapman...</i>",
+        reply_markup=get_article_keyboard(), parse_mode="HTML"
+    )
+    await show_new_articles(message)
+
+
+@router.message(BotStates.article_topic, F.text)
+async def handle_topic_input(message: Message, state: FSMContext):
+    # Mavzu kutilayotganda menyu tugmasi bosilsa — o'sha tugmani bajarish
+    if message.text == "🆕 Yangi maqolalar":
+        await state.set_state(BotStates.article_search)
+        return await show_new_articles(message)
+    if message.text == "📋 Mening mavzularim":
+        await state.set_state(BotStates.article_search)
+        return await list_topics(message)
+    if message.text == "🎯 Mavzu qo'shish":
+        return
+    await save_topic(message, state, message.text)
+
+
+@router.message(Command("mavzular"))
+@router.message(F.text == "📋 Mening mavzularim")
+async def list_topics(message: Message):
+    topics = get_topics(message.from_user.id)
+    if not topics:
+        await message.answer("📋 Sizda hali mavzu yo'q. 🎯 <b>Mavzu qo'shish</b> tugmasini bosing.",
+                             parse_mode="HTML")
+        return
+    text = "📋 <b>Kuzatilayotgan mavzular:</b>\n\n" + "\n".join(
+        f"{i}. {html.escape(t)}" for i, t in enumerate(topics, 1)
+    ) + "\n\n<i>O'chirish uchun pastdagi tugmani bosing:</i>"
+    await message.answer(text, reply_markup=get_topics_keyboard(topics), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("del_topic:"))
+async def handle_delete_topic(callback: CallbackQuery):
+    try:
+        index = int(callback.data.split(":")[1])
+    except ValueError:
+        await callback.answer("Xatolik", show_alert=True)
+        return
+    removed = await remove_topic(callback.from_user.id, index)
+    if removed is None:
+        await callback.answer("Bu mavzu allaqachon o'chirilgan.", show_alert=True)
+        return
+    await callback.answer("O'chirildi")
+    topics = get_topics(callback.from_user.id)
+    await callback.message.edit_text(
+        f"🗑 O'chirildi: <i>{html.escape(removed)}</i>\n\nQolgan mavzular: {len(topics)} ta",
+        reply_markup=get_topics_keyboard(topics) if topics else None, parse_mode="HTML"
+    )
+
+
+@router.message(Command("yangi"))
+@router.message(F.text == "🆕 Yangi maqolalar")
+async def show_new_articles(message: Message):
+    user_id = message.from_user.id
+    if not get_topics(user_id):
+        await message.answer("⚠️ Avval 🎯 <b>Mavzu qo'shish</b> orqali dissertatsiya mavzungizni kiriting.",
+                             parse_mode="HTML")
+        return
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+    articles = await find_new_for_user(user_id, days=14, per_topic=5)
+    if not articles:
+        await message.answer(
+            "📭 Mavzularingiz bo'yicha so'nggi 2 haftada yangi (hali ko'rsatilmagan) maqola topilmadi.\n"
+            "🔔 Yangisi chiqishi bilan o'zim yuboraman.\n\n"
+            "💡 <i>Eski maqolalarni ham ko'rish uchun mavzuni oddiy matn qilib yozing.</i>",
+            parse_mode="HTML"
+        )
+        return
+    await message.answer(f"🆕 <b>{len(articles)} ta yangi maqola topildi:</b>", parse_mode="HTML")
+    await send_articles(message.bot, message.chat.id, articles)
+
+
+@router.message(BotStates.article_search, F.text)
+async def handle_article_query(message: Message):
+    query = message.text.strip()
+    status = await message.answer(f"🔍 <i>\"{html.escape(query)}\" bo'yicha maqolalar qidirilmoqda...</i>",
+                                  parse_mode="HTML")
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+    # Avval ochiq PDF li maqolalar, keyin qolganlari
+    oa = await search_articles(query, limit=6, only_oa=True)
+    rest = await search_articles(query, limit=6)
+    seen_ids, articles = set(), []
+    for a in oa + rest:
+        if a["id"] not in seen_ids:
+            seen_ids.add(a["id"])
+            articles.append(a)
+    articles = articles[:8]
+    if not articles:
+        await status.edit_text(
+            f"❌ <b>\"{html.escape(query)}\"</b> bo'yicha maqola topilmadi.\n"
+            "💡 Kalit so'zlarni ingliz yoki rus tilida, qisqaroq yozib ko'ring.",
+            parse_mode="HTML"
+        )
+        return
+    await status.edit_text(f"📚 <b>\"{html.escape(query)}\"</b> bo'yicha {len(articles)} ta maqola:",
+                           parse_mode="HTML")
+    await send_articles(message.bot, message.chat.id, articles)
+
+
+@router.callback_query(F.data.startswith("dl_art:"))
+async def handle_article_download(callback: CallbackQuery):
+    a = get_cached_article(callback.data.split(":", 1)[1])
+    if not a or not a.get("pdf_url"):
+        await callback.answer("⚠️ So'rov eskirgan. Maqolani qaytadan qidiring.", show_alert=True)
+        return
+    await callback.answer("⏳ PDF yuklanmoqda...")
+    status = await callback.message.reply("⏳ PDF yuklab olinmoqda...")
+    await callback.bot.send_chat_action(callback.message.chat.id, ChatAction.UPLOAD_DOCUMENT)
+
+    safe_title = re.sub(r'[^\w\-]+', '_', a["title"])[:60].strip("_") or "maqola"
+    path = os.path.join(DOWNLOAD_DIR, f"{uuid.uuid4().hex[:8]}_{safe_title}.pdf")
+    try:
+        res = await download_pdf(a["pdf_url"], path)
+        if res is None or res == -1:
+            reason = "hajmi 50 MB dan katta" if res == -1 else "sayt faylni to'g'ridan-to'g'ri bermadi"
+            await status.edit_text(
+                f"⚠️ PDF ni Telegramga yuborib bo'lmadi ({reason}).\n"
+                f"🔗 <a href='{html.escape(a['pdf_url'])}'>PDF havolasi</a>"
+                + (f" | <a href='{html.escape(a['url'])}'>Manba</a>" if a.get("url") else ""),
+                parse_mode="HTML", disable_web_page_preview=True
+            )
+            return
+        caption = (
+            f"📄 <b>{html.escape(a['title'][:200])}</b>\n"
+            f"✍️ <i>{html.escape(a['authors'])}</i>\n"
+            f"📅 {a.get('date', '')}" + (f"\n🔗 {a['doi']}" if a.get("doi") else "")
+        )[:1024]
+        await callback.message.answer_document(FSInputFile(path, filename=f"{safe_title}.pdf"),
+                                               caption=caption, parse_mode="HTML")
+        await status.delete()
+    except Exception as e:
+        logger.error(f"Maqola PDF yuborishda xatolik: {e}")
+        await status.edit_text("❌ PDF yuborishda xatolik yuz berdi.")
+    finally:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+async def article_watcher(bot, interval_hours: float = 12):
+    """Fon vazifasi: har N soatda obunachilarga yangi maqolalarni yuboradi"""
+    await asyncio.sleep(60)  # bot to'liq ishga tushishini kutish
+    while True:
+        users = all_subscribed_users()
+        logger.info(f"Yangi maqolalar tekshirilmoqda: {len(users)} foydalanuvchi")
+        for uid in users:
+            try:
+                articles = await find_new_for_user(uid, days=7, per_topic=3)
+                if articles:
+                    await bot.send_message(
+                        uid, f"🔔 <b>Dissertatsiya mavzungiz bo'yicha {len(articles)} ta yangi maqola chiqdi!</b>",
+                        parse_mode="HTML"
+                    )
+                    await send_articles(bot, uid, articles)
+            except Exception as e:
+                logger.warning(f"Foydalanuvchi {uid} uchun yangi maqolalarni yuborib bo'lmadi: {e}")
+            await asyncio.sleep(2)
+        await asyncio.sleep(interval_hours * 3600)
 
 
 # ==================== AI SUHBAT BO'LIMI ====================

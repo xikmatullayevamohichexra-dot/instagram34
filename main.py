@@ -2,13 +2,14 @@ import asyncio
 import logging
 import os
 import sys
-from aiohttp import web
+from aiohttp import web, ClientSession, ClientTimeout
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 
 from config import BOT_TOKEN
-from handlers import router
+from handlers import router, article_watcher
+from article_service import seed_from_env
 
 
 async def start_health_check_server(logger):
@@ -40,6 +41,26 @@ async def start_health_check_server(logger):
         return None
 
 
+async def keep_alive(logger):
+    """
+    Render bepul tarifida servis 15 daqiqa so'rov bo'lmasa "uxlab qoladi".
+    Har 10 daqiqada o'zining tashqi manziliga so'rov yuborib, uyg'oq turadi.
+    """
+    url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("KEEP_ALIVE_URL")
+    if not url:
+        return
+    url = url.rstrip("/") + "/health"
+    logger.info(f"Keep-alive yoqildi: {url}")
+    async with ClientSession() as session:
+        while True:
+            await asyncio.sleep(600)
+            try:
+                async with session.get(url, timeout=ClientTimeout(total=30)) as resp:
+                    logger.debug(f"Keep-alive ping: {resp.status}")
+            except Exception as e:
+                logger.warning(f"Keep-alive ping xatosi: {e}")
+
+
 async def main():
     # Logging sozlamalari
     logging.basicConfig(
@@ -68,6 +89,16 @@ async def main():
     # Routerni ulash
     dp.include_router(router)
 
+    # Dissertatsiya mavzularini muhit o'zgaruvchisidan tiklash
+    seed_from_env()
+
+    # Fon vazifalari: yangi maqolalarni kuzatish va 24/7 uyg'oq turish
+    interval = float(os.getenv("CHECK_INTERVAL_HOURS", "12"))
+    background = [
+        asyncio.create_task(article_watcher(bot, interval_hours=interval)),
+        asyncio.create_task(keep_alive(logger)),
+    ]
+
     logger.info("Bot ishga tushirilmoqda...")
     try:
         # Eski kutilayotgan yangilanishlarni tozalash va pollingni boshlash
@@ -75,6 +106,8 @@ async def main():
         # Polling rejimida ishga tushirish
         await dp.start_polling(bot)
     finally:
+        for task in background:
+            task.cancel()
         if web_runner:
             await web_runner.cleanup()
         await bot.session.close()

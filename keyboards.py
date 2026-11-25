@@ -10,6 +10,9 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
         ],
         [
             KeyboardButton(text="📚 Kitob Yuklash"),
+            KeyboardButton(text="🎓 Ilmiy maqolalar")
+        ],
+        [
             KeyboardButton(text="ℹ️ Yordam")
         ]
     ]
@@ -78,3 +81,41 @@ def get_book_actions_keyboard(
 
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+
+
+def get_article_keyboard() -> ReplyKeyboardMarkup:
+    """Ilmiy maqolalar bo'limi klaviaturasi"""
+    kb = [
+        [
+            KeyboardButton(text="🆕 Yangi maqolalar"),
+            KeyboardButton(text="🎯 Mavzu qo'shish")
+        ],
+        [
+            KeyboardButton(text="📋 Mening mavzularim"),
+            KeyboardButton(text="🔙 Bosh menyu")
+        ]
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard=kb,
+        resize_keyboard=True,
+        input_field_placeholder="Maqola mavzusi yoki kalit so'zlarni yozing..."
+    )
+
+
+def get_article_actions_keyboard(short_id: str, has_pdf: bool, url: str = None) -> InlineKeyboardMarkup:
+    """Maqolani PDF yuklash yoki saytda ochish tugmalari"""
+    row = []
+    if has_pdf:
+        row.append(InlineKeyboardButton(text="📥 PDF yuklash", callback_data=f"dl_art:{short_id}"))
+    if url and url.startswith("http"):
+        row.append(InlineKeyboardButton(text="🔗 Manbani ochish", url=url))
+    return InlineKeyboardMarkup(inline_keyboard=[row] if row else [])
+
+
+def get_topics_keyboard(topics: list) -> InlineKeyboardMarkup:
+    """Mavzularni o'chirish tugmalari"""
+    buttons = [
+        [InlineKeyboardButton(text=f"❌ {t[:40]}", callback_data=f"del_topic:{i}")]
+        for i, t in enumerate(topics)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
