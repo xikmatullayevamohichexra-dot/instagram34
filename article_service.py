@@ -30,6 +30,39 @@ SELECT_FIELDS = (
     "best_oa_location,primary_location,open_access,abstract_inverted_index,cited_by_count"
 )
 
+# ==================== Scopus jurnallari ro'yxati ====================
+# scopus_issn.txt — Scopus'da indekslangan (yoki ilgari indekslangan) jurnallar ISSN'lari.
+# Manba: Wikidata "Scopus source ID" (P1156) xususiyatiga ega jurnallar.
+
+def _load_scopus_issns() -> set:
+    path = os.path.join(os.path.dirname(__file__), "scopus_issn.txt")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            issns = {line.strip().upper() for line in f if line.strip()}
+        logger.info(f"Scopus ro'yxati yuklandi: {len(issns)} ISSN")
+        return issns
+    except FileNotFoundError:
+        logger.warning("scopus_issn.txt topilmadi — Scopus belgisi o'chirilgan")
+        return set()
+
+
+SCOPUS_ISSNS = _load_scopus_issns()
+
+
+def is_scopus_source(source: Dict[str, Any]) -> bool:
+    if not source or not SCOPUS_ISSNS:
+        return False
+    issns = list(source.get("issn") or [])
+    if source.get("issn_l"):
+        issns.append(source["issn_l"])
+    return any(str(i).upper() in SCOPUS_ISSNS for i in issns)
+
+
+def scopus_first(articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Scopus jurnallaridagi maqolalarni ro'yxat boshiga chiqarish (tartib saqlanadi)"""
+    return sorted(articles, key=lambda a: not a.get("scopus"))
+
+
 # ==================== Callback uchun qisqa ID kesh ====================
 
 ARTICLE_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -96,6 +129,7 @@ def _parse_work(work: Dict[str, Any]) -> Dict[str, Any]:
         "is_oa": bool((work.get("open_access") or {}).get("is_oa")),
         "cited_by": work.get("cited_by_count") or 0,
         "abstract": _abstract_from_index(work.get("abstract_inverted_index")),
+        "scopus": is_scopus_source(primary.get("source") or {}),
     }
 
 
@@ -125,7 +159,7 @@ async def search_articles(
 
     params = {
         "search": query,
-        "per_page": str(min(max(limit, 1), 25)),
+        "per_page": str(min(max(limit, 1), 100)),
         "select": SELECT_FIELDS,
         "filter": ",".join(filters),
     }
@@ -134,17 +168,26 @@ async def search_articles(
     if OPENALEX_API_KEY:
         params["api_key"] = OPENALEX_API_KEY
 
-    try:
-        async with aiohttp.ClientSession(headers=HEADERS) as session:
-            async with session.get(
-                OPENALEX_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)
-            ) as resp:
-                if resp.status != 200:
-                    logger.error(f"OpenAlex status {resp.status}: {(await resp.text())[:300]}")
-                    return []
-                data = await resp.json(content_type=None)
-    except Exception as e:
-        logger.error(f"OpenAlex so'rovida xatolik: {e}")
+    data = None
+    for attempt in range(3):
+        try:
+            async with aiohttp.ClientSession(headers=HEADERS) as session:
+                async with session.get(
+                    OPENALEX_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)
+                ) as resp:
+                    if resp.status == 429 and attempt < 2:
+                        # So'rovlar limiti — biroz kutib qayta urinamiz
+                        await asyncio.sleep(6 * (attempt + 1))
+                        continue
+                    if resp.status != 200:
+                        logger.error(f"OpenAlex status {resp.status}: {(await resp.text())[:300]}")
+                        return []
+                    data = await resp.json(content_type=None)
+                    break
+        except Exception as e:
+            logger.error(f"OpenAlex so'rovida xatolik: {e}")
+            return []
+    if data is None:
         return []
 
     return [_parse_work(w) for w in data.get("results", [])]
@@ -279,12 +322,24 @@ async def remove_topic(user_id: int, index: int) -> Optional[str]:
         return removed
 
 
+def get_scopus_only(user_id: int) -> bool:
+    return bool(_load_subs().get(str(user_id), {}).get("scopus_only", False))
+
+
+async def set_scopus_only(user_id: int, value: bool):
+    async with _subs_lock:
+        data = _load_subs()
+        user = data.setdefault(str(user_id), {"topics": [], "seen": []})
+        user["scopus_only"] = value
+        _save_subs(data)
+
+
 def get_topics(user_id: int) -> List[str]:
     return _load_subs().get(str(user_id), {}).get("topics", [])
 
 
 async def find_new_for_user(user_id: int, days: int = 14, per_topic: int = 5,
-                            mark_seen: bool = True) -> List[Dict[str, Any]]:
+                            mark_seen: bool = True, scopus_only: bool = False) -> List[Dict[str, Any]]:
     """Foydalanuvchi mavzulari bo'yicha hali yuborilmagan yangi maqolalarni topish"""
     topics = get_topics(user_id)
     if not topics:
@@ -296,8 +351,12 @@ async def find_new_for_user(user_id: int, days: int = 14, per_topic: int = 5,
 
     found: List[Dict[str, Any]] = []
     for topic in topics:
-        results = await search_articles(topic, limit=15, from_date=from_date, newest_first=True)
+        results = await search_articles(topic, limit=50 if scopus_only else 25,
+                                        from_date=from_date, newest_first=True)
         new = [a for a in results if a["id"] and a["id"] not in seen]
+        if scopus_only:
+            new = [a for a in new if a.get("scopus")]
+        new = scopus_first(new)
         for a in new[:per_topic]:
             a["topic"] = topic
             seen.add(a["id"])

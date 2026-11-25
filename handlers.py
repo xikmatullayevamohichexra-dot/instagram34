@@ -30,6 +30,9 @@ from article_service import (
     get_topics,
     find_new_for_user,
     all_subscribed_users,
+    get_scopus_only,
+    set_scopus_only,
+    scopus_first,
 )
 from keyboards import (
     get_article_keyboard,
@@ -318,7 +321,8 @@ async def handle_book_download(callback: CallbackQuery):
 
 def format_article(idx: int, a: dict) -> str:
     title = html.escape(a["title"])
-    text = f"📄 <b>{idx}. {title}</b>\n✍️ <i>{html.escape(a['authors'])}</i>\n"
+    badge = "📗 <b>SCOPUS</b>\n" if a.get("scopus") else ""
+    text = f"{badge}📄 <b>{idx}. {title}</b>\n✍️ <i>{html.escape(a['authors'])}</i>\n"
     meta = []
     if a.get("date"):
         meta.append(f"📅 {a['date']}")
@@ -360,12 +364,14 @@ async def enter_article_search(message: Message, state: FSMContext):
         "🎓 <b>Ilmiy maqolalar bo'limi</b>\n\n"
         "🔍 Kalit so'z yoki mavzu yozing — mos maqolalarni topib, ochiq PDF bo'lsa yuklab beraman.\n"
         "🆕 <b>Yangi maqolalar</b> — mavzularingiz bo'yicha so'nggi 2 haftada chiqqan ishlar.\n"
-        "🔔 Bot o'zi muntazam tekshiradi va yangi maqola chiqsa sizga yuboradi.\n\n"
+        "🔔 Bot o'zi muntazam tekshiradi va yangi maqola chiqsa sizga yuboradi.\n"
+        "📗 <b>Scopus</b> jurnallaridagi maqolalar belgilanadi va birinchi ko'rsatiladi. "
+        "<b>Faqat Scopus</b> tugmasi bilan qolganlarini yashirishingiz mumkin.\n\n"
         f"<b>Sizning dissertatsiya mavzularingiz:</b>\n{topics_text}\n\n"
         "💡 <i>Inglizcha kalit so'zlar ko'proq natija beradi, masalan: "
         "<code>Uzbek phraseology</code>, <code>machine learning crop yield</code></i>"
     )
-    await message.answer(text, reply_markup=get_article_keyboard(), parse_mode="HTML")
+    await message.answer(text, reply_markup=get_article_keyboard(get_scopus_only(message.from_user.id)), parse_mode="HTML")
 
 
 @router.message(BotStates.article_search, F.text == "🔙 Bosh menyu")
@@ -387,7 +393,7 @@ async def ask_topic(message: Message, state: FSMContext, command: Optional[Comma
         "Bot shu mavzuga yaqin yangi maqolalarni kuzatib boradi.\n"
         "Bir nechta yo'nalish bo'lsa, har birini alohida qo'shing (10 tagacha).\n\n"
         "<i>Masalan: <code>Uzbek folklore phraseological units</code></i>",
-        reply_markup=get_article_keyboard(), parse_mode="HTML"
+        reply_markup=get_article_keyboard(get_scopus_only(message.from_user.id)), parse_mode="HTML"
     )
 
 
@@ -400,13 +406,13 @@ async def save_topic(message: Message, state: FSMContext, topic: str):
     await state.set_state(BotStates.article_search)
     if not added:
         await message.answer("⚠️ Bu mavzu allaqachon bor yoki 10 ta limitga yetdingiz.",
-                             reply_markup=get_article_keyboard())
+                             reply_markup=get_article_keyboard(get_scopus_only(message.from_user.id)))
         return
     await message.answer(
         f"✅ Mavzu qo'shildi: <b>{html.escape(topic)}</b>\n"
         "🔔 Endi shu mavzuda yangi maqola chiqsa, sizga avtomatik yuboraman.\n\n"
         "⏳ <i>So'nggi 2 haftadagi maqolalarni tekshiryapman...</i>",
-        reply_markup=get_article_keyboard(), parse_mode="HTML"
+        reply_markup=get_article_keyboard(get_scopus_only(message.from_user.id)), parse_mode="HTML"
     )
     await show_new_articles(message)
 
@@ -422,6 +428,8 @@ async def handle_topic_input(message: Message, state: FSMContext):
         return await list_topics(message)
     if message.text == "🎯 Mavzu qo'shish":
         return
+    if message.text.startswith("📗 Faqat Scopus"):
+        return await toggle_scopus(message, state)
     await save_topic(message, state, message.text)
 
 
@@ -458,6 +466,20 @@ async def handle_delete_topic(callback: CallbackQuery):
     )
 
 
+@router.message(Command("scopus"))
+@router.message(F.text.in_({"📗 Faqat Scopus: o'chiq", "📗 Faqat Scopus: yoqiq"}))
+async def toggle_scopus(message: Message, state: FSMContext):
+    new_value = not get_scopus_only(message.from_user.id)
+    await set_scopus_only(message.from_user.id, new_value)
+    await state.set_state(BotStates.article_search)
+    text = (
+        "📗 <b>Faqat Scopus rejimi yoqildi.</b>\nQidiruv va yangi maqola xabarlarida faqat Scopus jurnallaridagi maqolalar chiqadi."
+        if new_value else
+        "📚 <b>Barcha maqolalar rejimi.</b>\nScopus maqolalari belgilanib, ro'yxat boshida turadi."
+    )
+    await message.answer(text, reply_markup=get_article_keyboard(new_value), parse_mode="HTML")
+
+
 @router.message(Command("yangi"))
 @router.message(F.text == "🆕 Yangi maqolalar")
 async def show_new_articles(message: Message):
@@ -467,7 +489,8 @@ async def show_new_articles(message: Message):
                              parse_mode="HTML")
         return
     await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-    articles = await find_new_for_user(user_id, days=14, per_topic=5)
+    articles = await find_new_for_user(user_id, days=14, per_topic=5,
+                                       scopus_only=get_scopus_only(user_id))
     if not articles:
         await message.answer(
             "📭 Mavzularingiz bo'yicha so'nggi 2 haftada yangi (hali ko'rsatilmagan) maqola topilmadi.\n"
@@ -486,19 +509,24 @@ async def handle_article_query(message: Message):
     status = await message.answer(f"🔍 <i>\"{html.escape(query)}\" bo'yicha maqolalar qidirilmoqda...</i>",
                                   parse_mode="HTML")
     await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+    scopus_only = get_scopus_only(message.from_user.id)
+    n = 50 if scopus_only else 10
     # Avval ochiq PDF li maqolalar, keyin qolganlari
-    oa = await search_articles(query, limit=6, only_oa=True)
-    rest = await search_articles(query, limit=6)
+    oa = await search_articles(query, limit=n, only_oa=True)
+    rest = await search_articles(query, limit=n)
     seen_ids, articles = set(), []
     for a in oa + rest:
         if a["id"] not in seen_ids:
             seen_ids.add(a["id"])
             articles.append(a)
-    articles = articles[:8]
+    if scopus_only:
+        articles = [a for a in articles if a.get("scopus")]
+    articles = scopus_first(articles)[:8]
     if not articles:
         await status.edit_text(
             f"❌ <b>\"{html.escape(query)}\"</b> bo'yicha maqola topilmadi.\n"
-            "💡 Kalit so'zlarni ingliz yoki rus tilida, qisqaroq yozib ko'ring.",
+            "💡 Kalit so'zlarni ingliz yoki rus tilida, qisqaroq yozib ko'ring."
+            + ("\n📗 <i>Faqat Scopus rejimi yoqiq — uni o'chirib ko'ring.</i>" if scopus_only else ""),
             parse_mode="HTML"
         )
         return
@@ -557,7 +585,8 @@ async def article_watcher(bot, interval_hours: float = 12):
         logger.info(f"Yangi maqolalar tekshirilmoqda: {len(users)} foydalanuvchi")
         for uid in users:
             try:
-                articles = await find_new_for_user(uid, days=7, per_topic=3)
+                articles = await find_new_for_user(uid, days=7, per_topic=3,
+                                                   scopus_only=get_scopus_only(uid))
                 if articles:
                     await bot.send_message(
                         uid, f"🔔 <b>Dissertatsiya mavzungiz bo'yicha {len(articles)} ta yangi maqola chiqdi!</b>",

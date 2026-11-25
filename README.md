@@ -72,6 +72,7 @@ bot papka/
 - `🎯 Mavzu qo'shish` yoki `/mavzu <matn>` — dissertatsiya mavzungizni saqlaydi (10 tagacha).
 - Bot har `CHECK_INTERVAL_HOURS` (standart 12) soatda yangi chiqqan maqolalarni tekshirib, **o'zi yuboradi**.
 - `/yangi` — hozir tekshirish, `/mavzular` — mavzular ro'yxati va o'chirish.
+- 📗 **Scopus**: Scopus jurnallaridagi maqolalar belgilanadi va birinchi chiqadi; `📗 Faqat Scopus` tugmasi (yoki `/scopus`) qolganlarini yashiradi. Ro'yxat: `scopus_issn.txt` (Wikidata'dagi Scopus source ID'ga ega jurnallar, ~77 ming ISSN; Scopus'dan chiqarilgan jurnallar ham bo'lishi mumkin).
 - Manba: [OpenAlex](https://openalex.org) (250 mln+ ilmiy ish). Ixtiyoriy bepul kalit: `OPENALEX_API_KEY`.
 
 ## ☁️ 24/7 ishlatish (Render.com, bepul)

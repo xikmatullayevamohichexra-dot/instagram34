@@ -83,7 +83,7 @@ def get_book_actions_keyboard(
 
 
 
-def get_article_keyboard() -> ReplyKeyboardMarkup:
+def get_article_keyboard(scopus_only: bool = False) -> ReplyKeyboardMarkup:
     """Ilmiy maqolalar bo'limi klaviaturasi"""
     kb = [
         [
@@ -91,7 +91,10 @@ def get_article_keyboard() -> ReplyKeyboardMarkup:
             KeyboardButton(text="🎯 Mavzu qo'shish")
         ],
         [
-            KeyboardButton(text="📋 Mening mavzularim"),
+            KeyboardButton(text="📗 Faqat Scopus: yoqiq" if scopus_only else "📗 Faqat Scopus: o'chiq"),
+            KeyboardButton(text="📋 Mening mavzularim")
+        ],
+        [
             KeyboardButton(text="🔙 Bosh menyu")
         ]
     ]
