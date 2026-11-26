@@ -142,6 +142,7 @@ async def search_articles(
     only_oa: bool = False,
     page: int = 1,
     types: Optional[str] = None,
+    extra_filter: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Maqolalarni qidirish.
@@ -159,6 +160,8 @@ async def search_articles(
         filters.append("is_oa:true")
     # Faqat maqola/kitob bo'limi/dissertatsiya kabi ilmiy turlar
     filters.append("type:" + (types or "article|book-chapter|dissertation|preprint|review"))
+    if extra_filter:
+        filters.append(extra_filter)
 
     params = {
         "search": query,

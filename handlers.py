@@ -7,7 +7,7 @@ import logging
 from datetime import date
 from typing import Optional
 from aiogram import Router, F
-from aiogram.types import Message, FSInputFile, CallbackQuery
+from aiogram.types import Message, FSInputFile, CallbackQuery, InlineKeyboardButton
 from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.enums import ChatAction
 from aiogram.fsm.context import FSMContext
@@ -36,12 +36,16 @@ from article_service import (
     scopus_first,
     search_materials,
 )
+from sources import multi_search, add_paragraphs, add_translations, manual_search_links
+from dissertation_plan import PARAGRAPHS, PARAGRAPH_BY_CODE, paragraph_label
 from keyboards import (
     get_article_keyboard,
     get_article_actions_keyboard,
     get_topics_keyboard,
     get_decade_topics_keyboard,
     get_decade_next_keyboard,
+    get_manual_links_keyboard,
+    get_paragraphs_keyboard,
     get_main_keyboard,
     get_ai_keyboard,
     get_book_keyboard,
@@ -337,8 +341,19 @@ def format_article(idx: int, a: dict) -> str:
     type_label = TYPE_LABELS.get(a.get("type", ""))
     if type_label:
         badge += f"{type_label}\n"
-    text = f"{badge}📄 <b>{idx}. {title}</b>\n✍️ <i>{html.escape(a['authors'])}</i>\n"
+    text = f"{badge}📄 <b>{idx}. {title}</b>\n"
+    if a.get("title_uz"):
+        text += f"🇺🇿 <b>O'zbekcha nomi:</b> <i>{html.escape(a['title_uz'])}</i>\n"
+    text += f"✍️ <i>{html.escape(a['authors'])}</i>\n"
+    for code in a.get("paragraphs") or []:
+        label = paragraph_label(code)
+        if label:
+            text += f"📑 <b>Paragraf:</b> {html.escape(label)}\n"
+    if a.get("paragraphs") == []:
+        text += "📑 <b>Paragraf:</b> <i>umumiy (aniq paragrafga mos kelmadi)</i>\n"
     meta = []
+    if a.get("source"):
+        meta.append(f"🌐 {html.escape(a['source'])}")
     if a.get("date"):
         meta.append(f"📅 {a['date']}")
     if a.get("journal"):
@@ -356,6 +371,14 @@ def format_article(idx: int, a: dict) -> str:
 
 
 async def send_articles(bot, chat_id: int, articles: list):
+    # Har maqolaga o'zbekcha nom va dissertatsiya paragrafini qo'shish
+    for a in articles:
+        if "paragraphs" not in a:
+            add_paragraphs([a])
+    try:
+        await add_translations(articles)
+    except Exception as e:
+        logger.warning(f"Tarjimada xatolik: {e}")
     for idx, a in enumerate(articles, 1):
         short_id = cache_article(a)
         kb = get_article_actions_keyboard(short_id, bool(a.get("pdf_url")), a.get("url"))
@@ -380,6 +403,7 @@ async def enter_article_search(message: Message, state: FSMContext):
         "🔍 Kalit so'z yoki mavzu yozing — mos maqolalarni topib, ochiq PDF bo'lsa yuklab beraman.\n"
         "🆕 <b>Yangi maqolalar</b> — mavzularingiz bo'yicha so'nggi 2 haftada chiqqan ishlar.\n"
         "📚 <b>So'nggi 10 yil</b> — mavzularingizga eng mos maqolalar, sahifalab.\n"
+        "📑 <b>Paragraflar bo'yicha</b> — dissertatsiya rejangizdagi har bir paragrafga oid maqolalar (5 ta manbadan), o'zbekcha nomi bilan.\n"
         "📖 <b>Darslik va qo'llanmalar</b> — ochiq manbalardagi kitob, darslik, monografiya va dissertatsiyalar.\n"
         "🔔 Bot o'zi muntazam tekshiradi va yangi maqola chiqsa sizga yuboradi.\n"
         "📗 <b>Scopus</b> jurnallaridagi maqolalar belgilanadi va birinchi ko'rsatiladi. "
@@ -445,6 +469,9 @@ async def handle_topic_input(message: Message, state: FSMContext):
         return await list_topics(message)
     if message.text == "🎯 Mavzu qo'shish":
         return
+    if message.text == "📑 Paragraflar bo'yicha":
+        await state.set_state(BotStates.article_search)
+        return await paragraphs_menu(message)
     if message.text == "📖 Darslik va qo'llanmalar":
         await state.set_state(BotStates.article_search)
         return await materials_menu(message)
@@ -570,6 +597,71 @@ async def handle_decade(callback: CallbackQuery):
         "Yana maqolalar kerakmi?",
         reply_markup=get_decade_next_keyboard(key, page)
     )
+
+
+PARAGRAPH_QUERIES_PER_PAGE = 2
+
+
+@router.message(Command("paragraf"))
+@router.message(F.text == "📑 Paragraflar bo'yicha")
+async def paragraphs_menu(message: Message):
+    await message.answer(
+        "📑 <b>Dissertatsiya paragraflari bo'yicha maqolalar</b>\n\n"
+        "Paragrafni tanlang — bot unga oid maqolalarni quyidagi manbalardan qidiradi:\n"
+        "OpenAlex, Zenodo, arXiv, ACL Anthology, journals.nuu.uz.\n"
+        "Har maqolada <b>o'zbekcha nomi</b> va <b>qaysi paragrafga tegishliligi</b> yoziladi.\n\n"
+        "<i>Google Scholar, CyberLeninka, eLibrary, ResearchGate va inLibrary.uz uchun "
+        "tayyor qidiruv havolalari beriladi.</i>",
+        reply_markup=get_paragraphs_keyboard(PARAGRAPHS), parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("par:"))
+async def handle_paragraph(callback: CallbackQuery):
+    try:
+        _, code, page_s = callback.data.split(":")
+        page = max(int(page_s), 1)
+    except ValueError:
+        await callback.answer("Xatolik", show_alert=True)
+        return
+    p = PARAGRAPH_BY_CODE.get(code)
+    if not p:
+        await callback.answer("Paragraf topilmadi", show_alert=True)
+        return
+
+    start = (page - 1) * PARAGRAPH_QUERIES_PER_PAGE
+    queries = p["queries"][start:start + PARAGRAPH_QUERIES_PER_PAGE]
+    if not queries:
+        await callback.answer("Bu paragraf bo'yicha boshqa so'rovlar qolmadi.", show_alert=True)
+        return
+
+    await callback.answer("⏳ 5 ta manbadan qidirilmoqda...")
+    chat_id = callback.message.chat.id
+    await callback.bot.send_chat_action(chat_id, ChatAction.TYPING)
+    scopus_only = get_scopus_only(callback.from_user.id)
+
+    articles = await multi_search(queries, per_source=8 if scopus_only else 2)
+    if scopus_only:
+        articles = [a for a in articles if a.get("scopus")]
+    add_paragraphs(articles, default=code)
+    # Avval paragraf kalit so'zlariga aniq mos kelganlar, ular ichida Scopus birinchi
+    articles.sort(key=lambda a: (not a.get("paragraph_match"), not a.get("scopus")))
+    articles = articles[:10]
+
+    header = f"📑 <b>{html.escape(paragraph_label(code))}</b>\n"
+    if not articles:
+        await callback.message.answer(header + "\n📭 Bu sahifada maqola topilmadi.", parse_mode="HTML")
+    else:
+        await callback.message.answer(header + f"\n{len(articles)} ta maqola ({page}-sahifa):", parse_mode="HTML")
+        await send_articles(callback.bot, chat_id, articles)
+
+    extra = []
+    if start + PARAGRAPH_QUERIES_PER_PAGE < len(p["queries"]):
+        extra.append([InlineKeyboardButton(text="➡️ Yana ko'rsatish", callback_data=f"par:{code}:{page + 1}")])
+    await callback.message.answer(
+        "🔎 <b>Shu paragraf bo'yicha boshqa saytlarda:</b>",
+        reply_markup=get_manual_links_keyboard(manual_search_links(queries[0]), extra=extra),
+        parse_mode="HTML")
 
 
 MATERIALS_PAGE_SIZE = 6
@@ -709,18 +801,12 @@ async def handle_article_query(message: Message):
                                   parse_mode="HTML")
     await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
     scopus_only = get_scopus_only(message.from_user.id)
-    n = 50 if scopus_only else 10
-    # Avval ochiq PDF li maqolalar, keyin qolganlari
-    oa = await search_articles(query, limit=n, only_oa=True)
-    rest = await search_articles(query, limit=n)
-    seen_ids, articles = set(), []
-    for a in oa + rest:
-        if a["id"] not in seen_ids:
-            seen_ids.add(a["id"])
-            articles.append(a)
+    # OpenAlex + Zenodo + arXiv + ACL Anthology + journals.nuu.uz
+    articles = await multi_search([query], per_source=20 if scopus_only else 3)
     if scopus_only:
         articles = [a for a in articles if a.get("scopus")]
-    articles = scopus_first(articles)[:8]
+    articles = scopus_first(articles)[:10]
+    links_kb = get_manual_links_keyboard(manual_search_links(query))
     if not articles:
         await status.edit_text(
             f"❌ <b>\"{html.escape(query)}\"</b> bo'yicha maqola topilmadi.\n"
@@ -728,10 +814,16 @@ async def handle_article_query(message: Message):
             + ("\n📗 <i>Faqat Scopus rejimi yoqiq — uni o'chirib ko'ring.</i>" if scopus_only else ""),
             parse_mode="HTML"
         )
+        await message.answer("🔎 Boshqa saytlarda qidirib ko'ring:", reply_markup=links_kb)
         return
-    await status.edit_text(f"📚 <b>\"{html.escape(query)}\"</b> bo'yicha {len(articles)} ta maqola:",
+    await status.edit_text(f"📚 <b>\"{html.escape(query)}\"</b> bo'yicha {len(articles)} ta maqola "
+                           "(OpenAlex, Zenodo, arXiv, ACL Anthology, journals.nuu.uz):",
                            parse_mode="HTML")
     await send_articles(message.bot, message.chat.id, articles)
+    await message.answer(
+        "🔎 <b>Shu so'rovni boshqa saytlarda ham ko'ring</b>\n"
+        "<i>(bu saytlar robotlarni to'sadi, shuning uchun havola orqali ochiladi)</i>",
+        reply_markup=links_kb, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("dl_art:"))

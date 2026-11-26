@@ -87,6 +87,9 @@ def get_article_keyboard(scopus_only: bool = False) -> ReplyKeyboardMarkup:
     """Ilmiy maqolalar bo'limi klaviaturasi"""
     kb = [
         [
+            KeyboardButton(text="📑 Paragraflar bo'yicha")
+        ],
+        [
             KeyboardButton(text="🆕 Yangi maqolalar"),
             KeyboardButton(text="📚 So'nggi 10 yil")
         ],
@@ -134,6 +137,30 @@ def get_decade_next_keyboard(topic_key: str, page: int, prefix: str = "dek") -> 
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="➡️ Yana ko'rsatish", callback_data=f"{prefix}:{topic_key}:{page + 1}")
     ]])
+
+
+def get_paragraphs_keyboard(paragraphs: list) -> InlineKeyboardMarkup:
+    """Dissertatsiya paragraflarini tanlash tugmalari"""
+    buttons = [
+        [InlineKeyboardButton(text=f"{p['code']}. {p['title'][:50]}", callback_data=f"par:{p['code']}:1")]
+        for p in paragraphs
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def get_manual_links_keyboard(links: list, extra: list = None) -> InlineKeyboardMarkup:
+    """Google Scholar, CyberLeninka, eLibrary, ResearchGate, inLibrary havolalari"""
+    rows, row = [], []
+    for name, url in links:
+        row.append(InlineKeyboardButton(text=f"🔎 {name}", url=url))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    if extra:
+        rows.extend(extra)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_topics_keyboard(topics: list) -> InlineKeyboardMarkup:
