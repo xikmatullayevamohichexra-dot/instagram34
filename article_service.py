@@ -26,7 +26,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 SUBS_FILE = os.path.join(DATA_DIR, "subscriptions.json")
 
 SELECT_FIELDS = (
-    "id,display_name,publication_date,publication_year,doi,authorships,"
+    "id,display_name,type,publication_date,publication_year,doi,authorships,"
     "best_oa_location,primary_location,open_access,abstract_inverted_index,cited_by_count"
 )
 
@@ -130,6 +130,7 @@ def _parse_work(work: Dict[str, Any]) -> Dict[str, Any]:
         "cited_by": work.get("cited_by_count") or 0,
         "abstract": _abstract_from_index(work.get("abstract_inverted_index")),
         "scopus": is_scopus_source(primary.get("source") or {}),
+        "type": work.get("type") or "",
     }
 
 
@@ -139,6 +140,8 @@ async def search_articles(
     from_date: Optional[str] = None,
     newest_first: bool = False,
     only_oa: bool = False,
+    page: int = 1,
+    types: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Maqolalarni qidirish.
@@ -155,11 +158,12 @@ async def search_articles(
     if only_oa:
         filters.append("is_oa:true")
     # Faqat maqola/kitob bo'limi/dissertatsiya kabi ilmiy turlar
-    filters.append("type:article|book-chapter|dissertation|preprint|review")
+    filters.append("type:" + (types or "article|book-chapter|dissertation|preprint|review"))
 
     params = {
         "search": query,
         "per_page": str(min(max(limit, 1), 100)),
+        "page": str(max(page, 1)),
         "select": SELECT_FIELDS,
         "filter": ",".join(filters),
     }
@@ -375,3 +379,12 @@ async def find_new_for_user(user_id: int, days: int = 14, per_topic: int = 5,
 
 def all_subscribed_users() -> List[int]:
     return [int(uid) for uid, u in _load_subs().items() if u.get("topics")]
+
+
+# Darslik, qo'llanma, monografiya, ma'lumotnoma va dissertatsiyalar
+MATERIAL_TYPES = "book|book-chapter|reference-entry|dissertation"
+
+
+async def search_materials(query: str, limit: int = 6, page: int = 1) -> List[Dict[str, Any]]:
+    """Ochiq (Open Access) kitob, darslik, qo'llanma va dissertatsiyalarni qidirish"""
+    return await search_articles(query, limit=limit, page=page, only_oa=True, types=MATERIAL_TYPES)

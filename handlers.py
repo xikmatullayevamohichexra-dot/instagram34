@@ -4,6 +4,7 @@ import html
 import uuid
 import asyncio
 import logging
+from datetime import date
 from typing import Optional
 from aiogram import Router, F
 from aiogram.types import Message, FSInputFile, CallbackQuery
@@ -33,11 +34,14 @@ from article_service import (
     get_scopus_only,
     set_scopus_only,
     scopus_first,
+    search_materials,
 )
 from keyboards import (
     get_article_keyboard,
     get_article_actions_keyboard,
     get_topics_keyboard,
+    get_decade_topics_keyboard,
+    get_decade_next_keyboard,
     get_main_keyboard,
     get_ai_keyboard,
     get_book_keyboard,
@@ -319,9 +323,20 @@ async def handle_book_download(callback: CallbackQuery):
 
 # ==================== ILMIY MAQOLALAR (DISSERTATSIYA) BO'LIMI ====================
 
+TYPE_LABELS = {
+    "book": "📘 <b>Kitob / darslik / monografiya</b>",
+    "book-chapter": "📗 <b>Kitob bobi</b>",
+    "reference-entry": "📙 <b>Ma'lumotnoma / lug'at maqolasi</b>",
+    "dissertation": "🎓 <b>Dissertatsiya</b>",
+}
+
+
 def format_article(idx: int, a: dict) -> str:
     title = html.escape(a["title"])
     badge = "📗 <b>SCOPUS</b>\n" if a.get("scopus") else ""
+    type_label = TYPE_LABELS.get(a.get("type", ""))
+    if type_label:
+        badge += f"{type_label}\n"
     text = f"{badge}📄 <b>{idx}. {title}</b>\n✍️ <i>{html.escape(a['authors'])}</i>\n"
     meta = []
     if a.get("date"):
@@ -364,6 +379,8 @@ async def enter_article_search(message: Message, state: FSMContext):
         "🎓 <b>Ilmiy maqolalar bo'limi</b>\n\n"
         "🔍 Kalit so'z yoki mavzu yozing — mos maqolalarni topib, ochiq PDF bo'lsa yuklab beraman.\n"
         "🆕 <b>Yangi maqolalar</b> — mavzularingiz bo'yicha so'nggi 2 haftada chiqqan ishlar.\n"
+        "📚 <b>So'nggi 10 yil</b> — mavzularingizga eng mos maqolalar, sahifalab.\n"
+        "📖 <b>Darslik va qo'llanmalar</b> — ochiq manbalardagi kitob, darslik, monografiya va dissertatsiyalar.\n"
         "🔔 Bot o'zi muntazam tekshiradi va yangi maqola chiqsa sizga yuboradi.\n"
         "📗 <b>Scopus</b> jurnallaridagi maqolalar belgilanadi va birinchi ko'rsatiladi. "
         "<b>Faqat Scopus</b> tugmasi bilan qolganlarini yashirishingiz mumkin.\n\n"
@@ -428,6 +445,12 @@ async def handle_topic_input(message: Message, state: FSMContext):
         return await list_topics(message)
     if message.text == "🎯 Mavzu qo'shish":
         return
+    if message.text == "📖 Darslik va qo'llanmalar":
+        await state.set_state(BotStates.article_search)
+        return await materials_menu(message)
+    if message.text == "📚 So'nggi 10 yil":
+        await state.set_state(BotStates.article_search)
+        return await decade_menu(message)
     if message.text.startswith("📗 Faqat Scopus"):
         return await toggle_scopus(message, state)
     await save_topic(message, state, message.text)
@@ -464,6 +487,182 @@ async def handle_delete_topic(callback: CallbackQuery):
         f"🗑 O'chirildi: <i>{html.escape(removed)}</i>\n\nQolgan mavzular: {len(topics)} ta",
         reply_markup=get_topics_keyboard(topics) if topics else None, parse_mode="HTML"
     )
+
+
+DECADE_YEARS = 10
+DECADE_PAGE_SIZE = 6
+
+
+@router.message(Command("dekada"))
+@router.message(F.text == "📚 So'nggi 10 yil")
+async def decade_menu(message: Message):
+    topics = get_topics(message.from_user.id)
+    if not topics:
+        await message.answer("⚠️ Avval 🎯 <b>Mavzu qo'shish</b> orqali dissertatsiya mavzungizni kiriting.",
+                             parse_mode="HTML")
+        return
+    start_year = date.today().year - DECADE_YEARS
+    await message.answer(
+        f"📚 <b>So'nggi {DECADE_YEARS} yildagi maqolalar ({start_year}–{date.today().year})</b>\n\n"
+        "Mavzuga eng mos maqolalar chiqadi (Scopus maqolalari birinchi).\n"
+        "Qaysi yo'nalish bo'yicha ko'rsatay?",
+        reply_markup=get_decade_topics_keyboard(topics), parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("dek:"))
+async def handle_decade(callback: CallbackQuery):
+    try:
+        _, key, page_s = callback.data.split(":")
+        page = max(int(page_s), 1)
+    except ValueError:
+        await callback.answer("Xatolik", show_alert=True)
+        return
+    user_id = callback.from_user.id
+    topics = get_topics(user_id)
+    if key == "a":
+        selected = topics
+    elif key.isdigit() and int(key) < len(topics):
+        selected = [topics[int(key)]]
+    else:
+        await callback.answer("⚠️ Mavzu topilmadi. Qaytadan tanlang.", show_alert=True)
+        return
+    if not selected:
+        await callback.answer("Mavzular yo'q", show_alert=True)
+        return
+
+    await callback.answer("⏳ Qidirilmoqda...")
+    await callback.bot.send_chat_action(callback.message.chat.id, ChatAction.TYPING)
+
+    today = date.today()
+    from_date = f"{today.year - DECADE_YEARS}-{today.month:02d}-{min(today.day, 28):02d}"
+    scopus_only = get_scopus_only(user_id)
+    # "Barcha mavzular" tanlansa, har mavzudan ozroq olinadi
+    per_topic = DECADE_PAGE_SIZE if len(selected) == 1 else 2
+    fetch = 40 if scopus_only else per_topic
+
+    seen_ids, articles = set(), []
+    for topic in selected:
+        results = await search_articles(topic, limit=fetch, from_date=from_date, page=page)
+        if scopus_only:
+            results = [a for a in results if a.get("scopus")]
+        for a in results[:per_topic]:
+            if a["id"] not in seen_ids:
+                seen_ids.add(a["id"])
+                a["topic"] = topic
+                articles.append(a)
+
+    title = "Barcha mavzular" if key == "a" else selected[0]
+    if not articles:
+        await callback.message.answer(
+            f"📭 <b>{html.escape(title)}</b> bo'yicha {'boshqa ' if page > 1 else ''}maqola topilmadi."
+            + ("\n📗 <i>Faqat Scopus rejimi yoqiq — uni o'chirib ko'ring.</i>" if scopus_only else ""),
+            parse_mode="HTML"
+        )
+        return
+
+    await callback.message.answer(
+        f"📚 <b>{html.escape(title)}</b> — so'nggi {DECADE_YEARS} yil, {page}-sahifa ({len(articles)} ta):",
+        parse_mode="HTML"
+    )
+    await send_articles(callback.bot, callback.message.chat.id, scopus_first(articles))
+    await callback.message.answer(
+        "Yana maqolalar kerakmi?",
+        reply_markup=get_decade_next_keyboard(key, page)
+    )
+
+
+MATERIALS_PAGE_SIZE = 6
+
+
+@router.message(Command("darslik"))
+@router.message(F.text == "📖 Darslik va qo'llanmalar")
+async def materials_menu(message: Message, command: Optional[CommandObject] = None):
+    # /darslik <so'z> — ixtiyoriy so'z bo'yicha to'g'ridan-to'g'ri qidirish
+    if command and command.args:
+        await send_materials(message.bot, message.chat.id, [command.args.strip()], command.args.strip(), 1)
+        return
+    topics = get_topics(message.from_user.id)
+    if not topics:
+        await message.answer(
+            "⚠️ Avval 🎯 <b>Mavzu qo'shish</b> orqali mavzungizni kiriting "
+            "yoki <code>/darslik kalit so'z</code> deb yozing.", parse_mode="HTML")
+        return
+    await message.answer(
+        "📖 <b>Ochiq manbalardagi darslik, qo'llanma va manbalar</b>\n\n"
+        "• 📘 Kitob, darslik va monografiyalar\n"
+        "• 📙 Ma'lumotnoma va lug'at maqolalari\n"
+        "• 🎓 Dissertatsiyalar\n"
+        "• 📚 Archive.org elektron kitoblari (PDF/EPUB)\n\n"
+        "Faqat bepul (ochiq) manbalar chiqadi. Qaysi yo'nalish bo'yicha qidiray?\n"
+        "<i>Boshqa so'z bilan qidirish: <code>/darslik Old Turkic grammar</code></i>",
+        reply_markup=get_decade_topics_keyboard(topics, prefix="mat"), parse_mode="HTML"
+    )
+
+
+async def send_materials(bot, chat_id: int, selected: list, title: str, page: int, key: str = None):
+    await bot.send_chat_action(chat_id, ChatAction.TYPING)
+    per_topic = MATERIALS_PAGE_SIZE if len(selected) == 1 else 2
+    seen_ids, items = set(), []
+    for topic in selected:
+        for a in await search_materials(topic, limit=per_topic, page=page):
+            if a["id"] not in seen_ids:
+                seen_ids.add(a["id"])
+                a["topic"] = topic
+                items.append(a)
+
+    # Archive.org / Open Library dagi elektron kitoblar (faqat 1-sahifada)
+    books = []
+    if page == 1:
+        for topic in selected[:3]:
+            try:
+                books += await search_books(topic, limit=2 if len(selected) > 1 else 3)
+            except Exception as e:
+                logger.warning(f"Kitob qidiruvida xatolik: {e}")
+
+    if not items and not books:
+        await bot.send_message(
+            chat_id, f"📭 <b>{html.escape(title)}</b> bo'yicha {'boshqa ' if page > 1 else ''}ochiq manba topilmadi.\n"
+            "💡 Inglizcha yoki ruscha boshqa kalit so'z bilan sinab ko'ring: <code>/darslik ...</code>",
+            parse_mode="HTML")
+        return
+
+    await bot.send_message(
+        chat_id, f"📖 <b>{html.escape(title)}</b> — ochiq manbalar, {page}-sahifa:", parse_mode="HTML")
+    if items:
+        await send_articles(bot, chat_id, items)
+    for b in books:
+        year = f" ({b['year']})" if b.get("year") else ""
+        kb = get_book_actions_keyboard(short_id=b["short_id"], has_pdf=True, has_epub=True, web_url=b.get("url"))
+        await bot.send_message(
+            chat_id,
+            f"📚 <b>Elektron kitob (Archive.org)</b>\n📖 <b>{html.escape(b['title'])}</b>\n"
+            f"✍️ <i>{html.escape(b['author'])}</i>{year}",
+            reply_markup=kb, parse_mode="HTML")
+    if key is not None and items:
+        await bot.send_message(chat_id, "Yana manbalar kerakmi?",
+                               reply_markup=get_decade_next_keyboard(key, page, prefix="mat"))
+
+
+@router.callback_query(F.data.startswith("mat:"))
+async def handle_materials(callback: CallbackQuery):
+    try:
+        _, key, page_s = callback.data.split(":")
+        page = max(int(page_s), 1)
+    except ValueError:
+        await callback.answer("Xatolik", show_alert=True)
+        return
+    topics = get_topics(callback.from_user.id)
+    if key == "a" and topics:
+        selected = topics
+    elif key.isdigit() and int(key) < len(topics):
+        selected = [topics[int(key)]]
+    else:
+        await callback.answer("⚠️ Mavzu topilmadi. Qaytadan tanlang.", show_alert=True)
+        return
+    await callback.answer("⏳ Qidirilmoqda...")
+    title = "Barcha mavzular" if key == "a" else selected[0]
+    await send_materials(callback.bot, callback.message.chat.id, selected, title, page, key=key)
 
 
 @router.message(Command("scopus"))

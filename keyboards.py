@@ -88,6 +88,10 @@ def get_article_keyboard(scopus_only: bool = False) -> ReplyKeyboardMarkup:
     kb = [
         [
             KeyboardButton(text="🆕 Yangi maqolalar"),
+            KeyboardButton(text="📚 So'nggi 10 yil")
+        ],
+        [
+            KeyboardButton(text="📖 Darslik va qo'llanmalar"),
             KeyboardButton(text="🎯 Mavzu qo'shish")
         ],
         [
@@ -113,6 +117,23 @@ def get_article_actions_keyboard(short_id: str, has_pdf: bool, url: str = None) 
     if url and url.startswith("http"):
         row.append(InlineKeyboardButton(text="🔗 Manbani ochish", url=url))
     return InlineKeyboardMarkup(inline_keyboard=[row] if row else [])
+
+
+def get_decade_topics_keyboard(topics: list, prefix: str = "dek") -> InlineKeyboardMarkup:
+    """Mavzu tanlash tugmalari (prefix: dek — so'nggi 10 yil, mat — darsliklar)"""
+    buttons = [[InlineKeyboardButton(text="📚 Barcha mavzular", callback_data=f"{prefix}:a:1")]]
+    buttons += [
+        [InlineKeyboardButton(text=f"🎯 {t[:45]}", callback_data=f"{prefix}:{i}:1")]
+        for i, t in enumerate(topics)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def get_decade_next_keyboard(topic_key: str, page: int, prefix: str = "dek") -> InlineKeyboardMarkup:
+    """Keyingi sahifa tugmasi"""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="➡️ Yana ko'rsatish", callback_data=f"{prefix}:{topic_key}:{page + 1}")
+    ]])
 
 
 def get_topics_keyboard(topics: list) -> InlineKeyboardMarkup:
