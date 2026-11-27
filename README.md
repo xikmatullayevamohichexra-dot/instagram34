@@ -1,14 +1,13 @@
-# 📸 Instagram Video Downloader, 📚 Kitob Yuklash & 🤖 AI Chat Telegram Bot
+# 🎓 Dissertatsiya ilmiy maqolalar boti (📚 Kitob Yuklash & 🤖 AI Chat)
 
-Ushbu bot 3 ta asosiy kuchli funksiyani birlashtirgan ko'p funksiyali yordamchidir:
-1. **Instagram Video Downloader**: Foydalanuvchi yuborgan Instagram havolalaridagi (Reels, Post, Video) videolarni yuklab beradi.
+Ushbu bot asosiy funksiyalarni birlashtirgan ko'p funksiyali yordamchidir:
+1. **🎓 Ilmiy maqolalar**: dissertatsiya paragraflari bo'yicha maqolalar, o'zbekcha nomi bilan (batafsil pastda).
 2. **📚 Kitob Yuklash**: Dunyo va o'zbek adabiyoti, darsliklar va ilmiy kitoblarni qidirish, PDF hamda EPUB formatlarida to'g'ridan-to'g'ri Telegram orqali yuklab olish.
 3. **🤖 AI Chat (Sun'iy intellekt suhbati)**: Foydalanuvchilarning barcha savollariga (matematika, dasturlash, tarjima, maslahat va h.k.) o'zbek tilida aqlli javob beradi.
 
 ---
 
 ## 🚀 Asosiy imkoniyatlari
-- **Instagram Reels, Post va Video** yuklash (ffmpeg talab qilmaydi, tezyurar).
 - **Elektron kitoblar qidirish va yuklash (PDF va EPUB)**:
   - Muallif yoki kitob nomi orqali qidirish (o'zbek, rus va ingliz tillarida).
   - Telegram orqali to'g'ridan-to'g'ri PDF yoki EPUB fayl shaklida yuklab olish.
@@ -17,7 +16,7 @@ Ushbu bot 3 ta asosiy kuchli funksiyani birlashtirgan ko'p funksiyali yordamchid
 - **Tugmali qulay menyu**:
   - `🤖 AI Suhbat` — Sun'iy intellekt rejimiga o'tish.
   - `📚 Kitob Yuklash` — Kitob qidirish va yuklash rejimiga o'tish.
-  - `📥 Video Yuklash` — Instagram yuklash bo'limi.
+  - `🎓 Ilmiy maqolalar` — dissertatsiya uchun maqolalar bo'limi.
   - `🔄 Yangi suhbat` — AI xotirasini tozalash.
   - `🔙 Bosh menyu` — Asosiy menyuga qaytish.
 - **Render.com / Cloud qo'llab-quvvatlovi**:
@@ -56,7 +55,8 @@ bot papka/
 ├── book_service.py     # Kitob qidirish va yuklash moduli (Archive.org, OpenLibrary)
 ├── keyboards.py        # Menyular va inline tugmalar
 ├── states.py           # FSM holatlari (AI va Kitob qidirish)
-├── downloader.py       # Instagram videolarni yuklovchi modul
+├── sources.py          # Zenodo, arXiv, ACL, journals.nuu.uz qidiruvi va o'zbekcha tarjima
+├── dissertation_plan.py # Dissertatsiya paragraflari va kalit so'zlari
 ├── handlers.py         # Bot komandalari va xabar ishlovchilari
 ├── main.py             # Asosiy ishga tushiruvchi fayl (web server + bot polling)
 ├── bot.py              # Render/serverlar uchun entrypoint

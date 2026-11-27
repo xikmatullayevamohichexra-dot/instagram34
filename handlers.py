@@ -12,7 +12,6 @@ from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.enums import ChatAction
 from aiogram.fsm.context import FSMContext
 
-from downloader import download_instagram_video
 from ai_service import ask_ai, clear_history
 from book_service import (
     search_books,
@@ -56,12 +55,6 @@ from states import BotStates
 logger = logging.getLogger(__name__)
 router = Router()
 
-# Instagram havolalarini aniqlash uchun regex
-INSTAGRAM_REGEX = re.compile(
-    r'(https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/[A-Za-z0-9_\-]+[^\s]*)'
-)
-
-
 def chunk_text(text: str, max_size: int = 4000) -> list[str]:
     """Uzun matnlarni Telegram chekloviga ko'ra (4096 belgi) bo'laklarga ajratish"""
     chunks = []
@@ -85,13 +78,14 @@ async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     user_name = message.from_user.first_name if message.from_user else "Foydalanuvchi"
     text = (
-        f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-        "Men sizning ko'p funksiyali yordamchingizman:\n"
-        "🎬 <b>Instagram Video Yuklash:</b> Reels yoki Post havolasini yuboring.\n"
-        "📚 <b>Kitob Yuklash:</b> Sevimli kitobingiz nomi yoki muallifini qidiring va yuklab oling (PDF, EPUB).\n"
-        "🎓 <b>Ilmiy maqolalar:</b> Dissertatsiya mavzungizga oid maqolalarni qidiring, PDF yuklang va yangi chiqqanlarini avtomatik oling.\n"
-        "🤖 <b>AI Suhbat:</b> Istalgan savolingizni bering, sun'iy intellekt javob beradi.\n\n"
-        "<i>Quyidagi menyudan kerakli bo'limni tanlang:</i>"
+        f"Assalomu alaykum, <b>{html.escape(user_name)}</b>! 👋\n\n"
+        "Men dissertatsiya uchun ilmiy yordamchingizman:\n\n"
+        "🎓 <b>Ilmiy maqolalar</b> — dissertatsiya paragraflaringizga oid maqolalar "
+        "(OpenAlex, Zenodo, arXiv, ACL Anthology, journals.nuu.uz), o'zbekcha nomi va paragrafi bilan; "
+        "so'nggi 10 yil, yangi chiqqanlari, Scopus, darslik va qo'llanmalar.\n"
+        "📚 <b>Kitob Yuklash</b> — kitob nomi yoki muallifi bo'yicha PDF/EPUB.\n"
+        "🤖 <b>AI Suhbat</b> — istalgan savolingizga javob.\n\n"
+        "<i>Boshlash uchun pastdagi 🎓 Ilmiy maqolalar tugmasini bosing.</i>"
     )
     await message.answer(text, reply_markup=get_main_keyboard(), parse_mode="HTML")
 
@@ -101,32 +95,20 @@ async def cmd_start(message: Message, state: FSMContext):
 async def cmd_help(message: Message):
     text = (
         "<b>📖 Botdan foydalanish bo'yicha qo'llanma:</b>\n\n"
-        "1️⃣ <b>Instagram videolarni yuklash:</b>\n"
-        "• Instagram'da videoni 'Ulashish' (Share) -> 'Havoladan nusxa olish' (Copy link) qiling.\n"
-        "• Botga havolani yuboring va video bir necha soniyada tayyor bo'ladi.\n\n"
+        "1️⃣ <b>Ilmiy maqolalar (dissertatsiya uchun):</b>\n"
+        "• <b>🎓 Ilmiy maqolalar</b> → <b>📑 Paragraflar bo'yicha</b> — har paragrafga oid maqolalar (<code>/paragraf</code>).\n"
+        "• Kalit so'z yozsangiz — 5 ta manbadan qidiradi; har maqolada o'zbekcha nomi va paragrafi bor.\n"
+        "• <b>📚 So'nggi 10 yil</b> (<code>/dekada</code>), <b>📖 Darslik va qo'llanmalar</b> (<code>/darslik</code>), "
+        "<b>📗 Faqat Scopus</b> (<code>/scopus</code>).\n"
+        "• Bot yangi chiqqan maqolalarni muntazam tekshirib, o'zi yuboradi. <code>/yangi</code> — hozir tekshirish.\n\n"
         "2️⃣ <b>Kitob qidirish va yuklash:</b>\n"
         "• <b>📚 Kitob Yuklash</b> tugmasini bosing.\n"
         "• Kitob nomi yoki muallifini kiriting (masalan: <i>Alisher Navoiy</i> yoki <i>Sherlock Holmes</i>).\n"
         "• Chiqqan natijalardan <b>📥 PDF</b> yoki <b>📥 EPUB</b> tugmasini bosib to'g'ridan-to'g'ri Telegram'da yuklab oling.\n\n"
-        "3️⃣ <b>Ilmiy maqolalar (dissertatsiya uchun):</b>\n"
-        "• <b>🎓 Ilmiy maqolalar</b> tugmasini bosing va kalit so'z yozing — maqolalar va PDF chiqadi.\n"
-        "• <b>🎯 Mavzu qo'shish</b> — dissertatsiya mavzungizni saqlang (yoki <code>/mavzu matn</code>).\n"
-        "• Bot yangi chiqqan maqolalarni muntazam tekshirib, o'zi yuboradi. <code>/yangi</code> — hozir tekshirish.\n\n"
-        "4️⃣ <b>AI Suhbat (Sun'iy intellekt):</b>\n"
+        "3️⃣ <b>AI Suhbat (Sun'iy intellekt):</b>\n"
         "• <b>🤖 AI Suhbat</b> tugmasini bosing yoki to'g'ridan-to'g'ri savolingizni yozing.\n"
         "• AI sizning savollaringizga (matematika, dasturlash, tarjima, maslahatlar) javob beradi.\n"
         "• Suhbatni tozalash uchun <b>🔄 Yangi suhbat</b> tugmasidan foydalaning."
-    )
-    await message.answer(text, parse_mode="HTML")
-
-
-@router.message(F.text == "📥 Video Yuklash")
-async def btn_video_download(message: Message, state: FSMContext):
-    await state.clear()
-    text = (
-        "📥 <b>Instagram Video Yuklash:</b>\n\n"
-        "Iltimos, yuklamoqchi bo'lgan <b>Reels</b>, <b>Post</b> yoki <b>Video</b> havolasini yuboring.\n\n"
-        "<i>Misol: https://www.instagram.com/reel/C.../</i>"
     )
     await message.answer(text, parse_mode="HTML")
 
@@ -301,7 +283,7 @@ async def handle_book_download(callback: CallbackQuery):
             f"📚 <b>{book['title']}</b>\n"
             f"✍️ Muallif: <i>{book['author']}</i>\n"
             f"📄 Format: {fmt.upper()}\n\n"
-            "🤖 @InstaLMX99bot orqali yuklab olindi."
+            "🤖 Bot orqali yuklab olindi."
         )
 
         await callback.message.answer_document(
@@ -924,66 +906,6 @@ async def reset_ai_chat(message: Message):
         reply_markup=get_ai_keyboard(),
         parse_mode="HTML"
     )
-
-
-# ==================== INSTAGRAM VIDEOLARINI YUKLASH ====================
-
-@router.message(F.text.regexp(INSTAGRAM_REGEX))
-async def handle_instagram_link(message: Message):
-    match = INSTAGRAM_REGEX.search(message.text)
-    if not match:
-        return
-
-    url = match.group(1)
-    status_msg = await message.answer("⏳ Video yuklab olinmoqda, iltimos kuting...")
-
-    file_path = None
-    try:
-        await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.UPLOAD_VIDEO)
-        result = await download_instagram_video(url)
-
-        if not result or not result.get("file_path"):
-            await status_msg.edit_text("❌ Videoni yuklab bo'lmadi. Havolani qayta tekshirib ko'ring.")
-            return
-
-        file_path = result["file_path"]
-        file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
-
-        if file_size_mb > 50:
-            await status_msg.edit_text(
-                f"⚠️ Video hajmi juda katta ({file_size_mb:.1f} MB).\n"
-                "Telegram botlari orqali faqat 50 MB gacha bo'lgan videolarni jo'natish mumkin."
-            )
-            return
-
-        video_file = FSInputFile(file_path)
-        caption = "✅ <b>Video tayyor!</b>\n\n🤖 @InstaLMX99bot orqali yuklab olindi."
-
-        await message.answer_video(
-            video=video_file,
-            caption=caption,
-            parse_mode="HTML",
-            supports_streaming=True
-        )
-        await status_msg.delete()
-
-    except Exception as e:
-        logger.error(f"Xatolik: {e}")
-        error_text = (
-            "❌ <b>Videoni yuklab olishda xatolik yuz berdi.</b>\n\n"
-            "Sabablari:\n"
-            "• Profil yopiq (private) bo'lishi mumkin\n"
-            "• Video o'chirilgan yoki havola noto'g'ri\n"
-            "• Instagram cheklovi yoki internet uzilishi"
-        )
-        await status_msg.edit_text(error_text, parse_mode="HTML")
-
-    finally:
-        if file_path and os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except OSError as err:
-                logger.warning(f"Faylni o'chirishda xatolik: {err}")
 
 
 # ==================== AI MATNLI SAVOLLARGA JAVOB BERISH ====================

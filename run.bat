@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 > nul
-title Instagram Video Downloader Bot
+title Dissertatsiya ilmiy maqolalar boti
 echo ========================================================
-echo         Instagram Video Downloader Bot (Aiogram 3)
+echo         Dissertatsiya ilmiy maqolalar boti
 echo ========================================================
 
 REM Agar virtual muhit allaqachon mavjud bo'lsa, to'g'ridan-to'g'ri ishga tushirish

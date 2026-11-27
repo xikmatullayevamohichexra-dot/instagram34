@@ -5,12 +5,11 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
     """Asosiy menyu klaviaturasi"""
     kb = [
         [
-            KeyboardButton(text="🤖 AI Suhbat"),
-            KeyboardButton(text="📥 Video Yuklash")
+            KeyboardButton(text="🎓 Ilmiy maqolalar")
         ],
         [
             KeyboardButton(text="📚 Kitob Yuklash"),
-            KeyboardButton(text="🎓 Ilmiy maqolalar")
+            KeyboardButton(text="🤖 AI Suhbat")
         ],
         [
             KeyboardButton(text="ℹ️ Yordam")
@@ -19,7 +18,7 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=kb,
         resize_keyboard=True,
-        input_field_placeholder="Quyidagi tugmalardan birini tanlang yoki havola yuboring..."
+        input_field_placeholder="Quyidagi tugmalardan birini tanlang..."
     )
 
 
