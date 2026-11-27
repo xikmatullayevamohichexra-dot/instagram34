@@ -22,7 +22,8 @@ from typing import List, Dict, Any, Optional
 
 import aiohttp
 
-from article_service import search_articles, OPENALEX_URL, HEADERS
+from article_service import (search_articles, OPENALEX_URL, OPENALEX_API_KEY, HEADERS,
+                             SELECT_FIELDS, _parse_work)
 from dissertation_plan import assign_paragraphs
 
 logger = logging.getLogger(__name__)
@@ -184,6 +185,46 @@ async def search_nuu(query: str, limit: int = 5) -> List[Dict[str, Any]]:
     return out
 
 
+CYBERLENINKA_SOURCE = "S4306401404"  # OpenAlex: CyberLeninka repozitoriysi
+
+
+async def search_cyberleninka(query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    """
+    CyberLeninka maqolalari. Sayt o'zi avtomatik qidiruvni to'sadi, lekin uning
+    ~430 ming maqolasi OpenAlex'da indekslangan — shu orqali to'g'ridan-to'g'ri
+    cyberleninka.ru havolasi olinadi.
+    """
+    params = {
+        "search": " ".join(query.split()),
+        "per_page": str(limit),
+        "filter": f"locations.source.id:{CYBERLENINKA_SOURCE}",
+        "select": SELECT_FIELDS + ",locations",
+    }
+    if OPENALEX_API_KEY:
+        params["api_key"] = OPENALEX_API_KEY
+    try:
+        async with aiohttp.ClientSession(headers=HEADERS) as s:
+            async with s.get(OPENALEX_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
+                if r.status != 200:
+                    return []
+                data = await r.json(content_type=None)
+    except Exception as e:
+        logger.warning(f"CyberLeninka (OpenAlex) xatosi: {e}")
+        return []
+
+    out = []
+    for w in data.get("results", []):
+        a = _parse_work(w)
+        for loc in w.get("locations") or []:
+            if "cyberleninka.ru" in (loc.get("landing_page_url") or ""):
+                a["url"] = loc["landing_page_url"]
+                a["pdf_url"] = loc.get("pdf_url") or a.get("pdf_url")
+                break
+        a["source"] = "CyberLeninka"
+        out.append(a)
+    return out
+
+
 async def search_openalex(query: str, limit: int = 5, from_date: Optional[str] = None) -> List[Dict[str, Any]]:
     results = await search_articles(query, limit=limit, from_date=from_date)
     for a in results:
@@ -192,6 +233,8 @@ async def search_openalex(query: str, limit: int = 5, from_date: Optional[str] =
 
 
 SOURCE_FUNCS = {
+    # CyberLeninka birinchi: takror chiqqanda cyberleninka.ru havolasi saqlanib qoladi
+    "cyberleninka": search_cyberleninka,
     "openalex": search_openalex,
     "zenodo": search_zenodo,
     "arxiv": search_arxiv,
@@ -235,6 +278,29 @@ def add_paragraphs(articles: List[Dict[str, Any]], default: Optional[str] = None
 
 
 # ==================== Qo'lda qidirish havolalari ====================
+
+def article_links(title: str) -> List[tuple]:
+    """
+    Bitta maqolani avtomatik qidirib bo'lmaydigan saytlarda nomi bo'yicha ochish havolalari.
+    Google Scholar va ResearchGate — har doim; eLibrary — ruscha nomlar uchun;
+    inLibrary.uz — o'zbekcha nomlar uchun.
+    """
+    t = " ".join((title or "").split())[:200]
+    if not t:
+        return []
+    q = urllib.parse.quote_plus(f'"{t}"')
+    plain = urllib.parse.quote_plus(t)
+    links = [
+        ("Google Scholar", f"https://scholar.google.com/scholar?q={q}"),
+        ("ResearchGate", f"https://www.researchgate.net/search/publication?q={plain}"),
+    ]
+    lang = _guess_lang(t)
+    if lang == "ru":
+        links.append(("eLibrary", f"https://www.elibrary.ru/querybox.asp?querybox_name={plain}"))
+    if lang == "uz":
+        links.append(("inLibrary.uz", f"https://inlibrary.uz/index.php/search/search?query={plain}"))
+    return links
+
 
 def manual_search_links(query: str) -> List[tuple]:
     q = urllib.parse.quote_plus(query)

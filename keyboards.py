@@ -111,14 +111,25 @@ def get_article_keyboard(scopus_only: bool = False) -> ReplyKeyboardMarkup:
     )
 
 
-def get_article_actions_keyboard(short_id: str, has_pdf: bool, url: str = None) -> InlineKeyboardMarkup:
-    """Maqolani PDF yuklash yoki saytda ochish tugmalari"""
-    row = []
+def get_article_actions_keyboard(short_id: str, has_pdf: bool, url: str = None,
+                                 extra_links: list = None) -> InlineKeyboardMarkup:
+    """Maqolani PDF yuklash, saytda ochish va boshqa saytlarda nomi bo'yicha topish tugmalari"""
+    rows, row = [], []
     if has_pdf:
         row.append(InlineKeyboardButton(text="📥 PDF yuklash", callback_data=f"dl_art:{short_id}"))
     if url and url.startswith("http"):
         row.append(InlineKeyboardButton(text="🔗 Manbani ochish", url=url))
-    return InlineKeyboardMarkup(inline_keyboard=[row] if row else [])
+    if row:
+        rows.append(row)
+    row = []
+    for name, link in extra_links or []:
+        row.append(InlineKeyboardButton(text=f"🔎 {name}", url=link))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_decade_topics_keyboard(topics: list, prefix: str = "dek") -> InlineKeyboardMarkup:
